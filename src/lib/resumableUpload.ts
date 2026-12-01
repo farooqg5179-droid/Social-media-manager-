@@ -17,18 +17,23 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
   const accessToken = data.session?.access_token
   if (!accessToken) throw new Error('Your session expired. Please sign in again.')
 
-  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
+  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/$/, '')
   if (!supabaseUrl) {
     throw new Error('Supabase upload configuration is missing. Please contact the app administrator.')
   }
 
   const projectRef = new URL(supabaseUrl).hostname.split('.')[0]
-  const endpoint = `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`
+  // Prefer the project's standard API hostname for mobile-network compatibility.
+  // If the browser cannot establish that request, retry through Supabase's direct Storage hostname.
+  const endpoints = [
+    `${supabaseUrl}/storage/v1/upload/resumable`,
+    `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`,
+  ]
 
-  return new Promise<string>((resolve, reject) => {
+  const uploadAt = (endpoint: string) => new Promise<string>((resolve, reject) => {
     const upload = new tus.Upload(file, {
       endpoint,
-      retryDelays: [0, 3000, 5000, 10000, 20000],
+      retryDelays: [0, 3000, 5000, 10000],
       headers: {
         authorization: `Bearer ${accessToken}`,
       },
@@ -43,10 +48,11 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
       },
       onError(uploadError) {
         const response = (uploadError as any).originalResponse as { getStatus: () => number; getBody: () => string } | undefined
-        const detail = response
-          ? `HTTP ${response.getStatus()}: ${response.getBody() || uploadError.message}`
-          : `${uploadError.message}. Browser could not receive a response from Supabase Storage.`
-        reject(new Error(`Storage upload failed: ${detail}`))
+        if (response) {
+          reject(new Error(`HTTP ${response.getStatus()}: ${response.getBody() || uploadError.message}`))
+        } else {
+          reject(new Error(`Network request failed: ${uploadError.message}`))
+        }
       },
       onProgress(bytesUploaded, bytesTotal) {
         if (bytesTotal > 0) {
@@ -54,7 +60,6 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
         }
       },
       onSuccess() {
-        onProgress?.(100)
         resolve(path)
       },
     })
@@ -65,4 +70,25 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
       reject(uploadError instanceof Error ? uploadError : new Error(String(uploadError)))
     }
   })
+
+  try {
+    const result = await uploadAt(endpoints[0])
+    onProgress?.(100)
+    return result
+  } catch (primaryError) {
+    const message = primaryError instanceof Error ? primaryError.message : String(primaryError)
+    // Only try the alternate host for browser/network failures. Surface real Storage responses as-is.
+    if (!message.startsWith('Network request failed:')) {
+      throw new Error(`Storage upload failed: ${message}`)
+    }
+
+    try {
+      const result = await uploadAt(endpoints[1])
+      onProgress?.(100)
+      return result
+    } catch (fallbackError) {
+      const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
+      throw new Error(`Storage upload failed on both Supabase endpoints. Standard API: ${message}. Direct Storage: ${fallbackMessage}`)
+    }
+  }
 }
