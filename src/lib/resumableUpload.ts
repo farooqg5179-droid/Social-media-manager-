@@ -9,8 +9,6 @@ type UploadOptions = {
 }
 
 const BUCKET = 'social-media-assets'
-const TUS_THRESHOLD = 6 * 1024 * 1024
-const CHUNK_SIZE = 6 * 1024 * 1024
 
 export async function uploadResumable({ supabase, file, path, onProgress }: UploadOptions) {
   const { data, error } = await supabase.auth.getSession()
@@ -18,18 +16,6 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
   const accessToken = data.session?.access_token
   if (!accessToken) throw new Error('Your session expired. Please sign in again.')
 
-  // Supabase recommends the standard Storage upload for smaller files.
-  // Use TUS resumable uploads for files larger than 6 MB.
-  if (file.size <= TUS_THRESHOLD) {
-    const { error: uploadError } = await supabase.storage.from(BUCKET).upload(path, file, {
-      cacheControl: '3600',
-      contentType: file.type || 'application/octet-stream',
-      upsert: false,
-    })
-    if (uploadError) throw new Error(`Storage upload failed: ${uploadError.message}`)
-    onProgress?.(100)
-    return path
-  }
 
   const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
   const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string
@@ -48,7 +34,9 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
         authorization: `Bearer ${accessToken}`,
         apikey: publishableKey,
       },
-      chunkSize: CHUNK_SIZE,
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      chunkSize: 6 * 1024 * 1024,
       metadata: {
         bucketName: BUCKET,
         objectName: path,
@@ -59,8 +47,8 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
         const response = (uploadError as any).originalResponse as { getStatus: () => number; getBody: () => string } | undefined
         const detail = response
           ? `HTTP ${response.getStatus()}: ${response.getBody() || uploadError.message}`
-          : uploadError.message
-        reject(new Error(`Resumable upload failed: ${detail}`))
+          : `${uploadError.message}. Check internet connection and Storage CORS access.`
+        reject(new Error(`Storage upload failed: ${detail}`))
       },
       onProgress(bytesUploaded, bytesTotal) {
         if (bytesTotal > 0) {
