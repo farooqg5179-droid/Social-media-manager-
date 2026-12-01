@@ -56,7 +56,7 @@ export async function uploadResumable({ supabase, file, path, onProgress }: Uplo
         cacheControl: '3600',
       },
       onError(uploadError) {
-        const response = uploadError.originalResponse
+        const response = (uploadError as any).originalResponse as { getStatus: () => number; getBody: () => string } | undefined
         const detail = response
           ? `HTTP ${response.getStatus()}: ${response.getBody() || uploadError.message}`
           : uploadError.message
